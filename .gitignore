@@ -1,0 +1,38 @@
+# Runtime configuration and secrets
+.env
+.env.*
+!.env.example
+.owner-credentials.txt
+
+# Dependencies, runtime data, and generated files
+node_modules/
+data/*.sqlite*
+data/*.db
+backups/*
+!backups/.gitkeep
+tmp/*
+!tmp/.gitkeep
+!tmp/uploads/
+!tmp/uploads/.gitkeep
+!tmp/artifacts/
+!tmp/artifacts/.gitkeep
+!tmp/builds/
+!tmp/builds/.gitkeep
+legacy-data/*.json
+*.log
+*.bak
+*.sqlite*
+*.db
+.DS_Store
+
+# Keys and signing material
+*.pem
+*.p12
+*.pfx
+*.jks
+*.keystore
+**/key.properties
+
+# Legacy fixtures pending privacy review
+tests/fixtures/legacy/*.json
+tests/fixtures/legacy/data/*.json

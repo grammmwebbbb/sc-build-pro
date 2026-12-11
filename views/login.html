@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark"><title>SC Build Pro — Login</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>body{background:radial-gradient(ellipse at top,#18243d 0,#0b1020 42%,#070b14 100%);min-height:100vh}.glass{background:rgba(17,25,43,.78);backdrop-filter:blur(18px);border:1px solid rgba(148,163,184,.15);box-shadow:0 30px 90px rgba(0,0,0,.35)}</style>
+</head>
+<body class="text-slate-100 flex items-center justify-center px-4 py-10">
+  <main class="w-full max-w-md">
+    <div class="text-center mb-8"><div class="mx-auto mb-4 grid h-14 w-14 place-items-center rounded-2xl bg-cyan-400/10 text-2xl text-cyan-300 ring-1 ring-cyan-300/20">SC</div><h1 class="text-3xl font-bold tracking-tight">SC Build <span class="text-cyan-300">Pro</span></h1><p class="mt-2 text-sm text-slate-400">Telegram • Flutter • GitHub Actions • AI Autofix</p></div>
+    <section class="glass rounded-3xl p-7 sm:p-8">
+      <h2 class="text-xl font-semibold">Masuk ke dashboard</h2><p class="mt-1 text-sm text-slate-400">Gunakan akun panel yang dibuat Owner.</p>
+      <form id="loginForm" class="mt-7 space-y-5">
+        <label class="block"><span class="mb-2 block text-sm text-slate-300">Username</span><input id="username" autocomplete="username" required maxlength="80" class="w-full rounded-xl border border-slate-700 bg-slate-950/80 px-4 py-3 outline-none transition focus:border-cyan-400 focus:ring-2 focus:ring-cyan-400/20" placeholder="owner"></label>
+        <label class="block"><span class="mb-2 block text-sm text-slate-300">Password</span><input id="password" type="password" autocomplete="current-password" required maxlength="200" class="w-full rounded-xl border border-slate-700 bg-slate-950/80 px-4 py-3 outline-none transition focus:border-cyan-400 focus:ring-2 focus:ring-cyan-400/20" placeholder="••••••••••••"></label>
+        <p id="error" role="alert" class="hidden rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-300"></p>
+        <button id="submit" class="w-full rounded-xl bg-cyan-300 px-4 py-3 font-semibold text-slate-950 transition hover:bg-cyan-200 disabled:opacity-60">Masuk</button>
+      </form>
+      <div class="mt-6 border-t border-slate-700/70 pt-5 text-xs leading-5 text-slate-500">Koneksi dilindungi sesi HTTP-only, cookie SameSite, dan proteksi CSRF. Jangan gunakan kata sandi yang sama dengan akun lain.</div>
+    </section>
+    <p class="mt-6 text-center text-xs text-slate-600">SC Build Pro · Secure build control plane</p>
+  </main>
+<script>
+(async()=>{
+  const form=document.getElementById('loginForm'),error=document.getElementById('error'),button=document.getElementById('submit');
+  let csrf='';
+  try{const response=await fetch('/api/auth/csrf',{credentials:'same-origin'});const data=await response.json();csrf=data.csrfToken||'';}catch{error.textContent='Server tidak dapat dijangkau.';error.classList.remove('hidden');}
+  form.addEventListener('submit',async event=>{
+    event.preventDefault();button.disabled=true;button.textContent='Memeriksa…';error.classList.add('hidden');
+    try{
+      const response=await fetch('/api/auth/login',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:JSON.stringify({username:document.getElementById('username').value,password:document.getElementById('password').value})});
+      const data=await response.json();if(!response.ok)throw new Error(data.error||'Login gagal');window.location.assign('/');
+    }catch(err){error.textContent=err.message;error.classList.remove('hidden');button.disabled=false;button.textContent='Masuk';}
+  });
+})();
+</script>
+</body></html>

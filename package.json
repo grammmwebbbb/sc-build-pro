@@ -1,0 +1,32 @@
+{
+  "name": "sc-build-pro",
+  "version": "7.0.0",
+  "private": true,
+  "description": "Production-oriented Telegram build orchestration, Flutter/GitHub pipelines and secure web dashboard",
+  "main": "index.js",
+  "engines": {
+    "node": ">=20.3.0"
+  },
+  "scripts": {
+    "start": "node index.js",
+    "dev": "node --watch index.js",
+    "migrate": "node scripts/migrate.js",
+    "audit": "node scripts/audit.js",
+    "test": "node --test tests/*.test.js",
+    "check": "node scripts/audit.js && node --test tests/*.test.js",
+    "start:web": "node index.js",
+    "start:worker": "node worker.js"
+  },
+  "dependencies": {
+    "adm-zip": "^0.5.16",
+    "better-sqlite3": "^12.2.0",
+    "dotenv": "^16.6.1",
+    "express": "^5.1.0",
+    "express-rate-limit": "^8.0.1",
+    "express-session": "^1.18.2",
+    "helmet": "^8.1.0",
+    "node-cron": "^4.2.1",
+    "node-telegram-bot-api": "^0.66.0",
+    "sharp": "^0.34.3"
+  }
+}
