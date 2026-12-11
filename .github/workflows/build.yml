@@ -264,6 +264,7 @@ jobs:
         working-directory: ${{ steps.project.outputs.project_dir }}
         env:
           BUILD_MODE: ${{ steps.validate.outputs.mode }}
+          PROJECT_DIR: ${{ steps.project.outputs.project_dir }}
         shell: bash
         run: |
           set -euo pipefail
@@ -283,7 +284,7 @@ jobs:
             *) echo "Invalid build mode" >&2; exit 1 ;;
           esac
           [[ -s "$OUTPUT_PATH" ]] || { echo "Expected Android output was not created: $OUTPUT_PATH" >&2; exit 1; }
-          echo "artifact_path=$OUTPUT_PATH" >> "$GITHUB_OUTPUT"
+          echo "artifact_path=$PROJECT_DIR/$OUTPUT_PATH" >> "$GITHUB_OUTPUT"
 
       - name: Upload Android build artifact
         uses: actions/upload-artifact@v4
