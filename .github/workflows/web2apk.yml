@@ -1,0 +1,194 @@
+name: Web2APK Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: HTTPS website URL
+        required: true
+        type: string
+      app_name:
+        description: Application name
+        required: true
+        type: string
+      package_name:
+        description: Android package name
+        required: true
+        type: string
+      build_type:
+        description: Build type
+        required: true
+        default: release
+        type: string
+      mode:
+        description: Build mode
+        required: true
+        default: release
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Validate inputs
+        env:
+          APP_URL: ${{ inputs.url }}
+          APP_NAME: ${{ inputs.app_name }}
+          PACKAGE_NAME: ${{ inputs.package_name }}
+        run: |
+          python3 - <<'PY'
+          import os, re
+          from urllib.parse import urlparse
+
+          url = urlparse(os.environ["APP_URL"])
+          if url.scheme != "https" or not url.hostname:
+              raise SystemExit("Only HTTPS URLs are allowed")
+
+          if not re.fullmatch(r"[A-Za-z0-9 ._-]{1,40}", os.environ["APP_NAME"]):
+              raise SystemExit("Invalid app name")
+
+          if not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*){1,5}", os.environ["PACKAGE_NAME"]):
+              raise SystemExit("Invalid Android package name")
+          PY
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Create Flutter WebView project
+        env:
+          APP_URL: ${{ inputs.url }}
+          APP_NAME: ${{ inputs.app_name }}
+          PACKAGE_NAME: ${{ inputs.package_name }}
+        run: |
+          ORG=$(echo "$PACKAGE_NAME" | rev | cut -d. -f2- | rev)
+          PROJECT=$(echo "$PACKAGE_NAME" | awk -F. '{print $NF}' | tr '[:upper:]' '[:lower:]')
+          PROJECT=$(echo "$PROJECT" | sed 's/[^a-z0-9_]/_/g')
+
+          flutter create --platforms=android --org "$ORG" --project-name "$PROJECT" app
+
+          python3 - <<'PY'
+          import os, json, pathlib, re
+
+          app = pathlib.Path("app")
+          url = json.dumps(os.environ["APP_URL"])
+          name = json.dumps(os.environ["APP_NAME"])
+          package = os.environ["PACKAGE_NAME"]
+
+          dart = f"""
+          import 'package:flutter/material.dart';
+          import 'package:webview_flutter/webview_flutter.dart';
+
+          void main() => runApp(const WebShell());
+
+          class WebShell extends StatefulWidget {{
+            const WebShell({{super.key}});
+            @override
+            State<WebShell> createState() => _WebShellState();
+          }}
+
+          class _WebShellState extends State<WebShell> {{
+            late final WebViewController controller;
+
+            @override
+            void initState() {{
+              super.initState();
+              controller = WebViewController()
+                ..setJavaScriptMode(JavaScriptMode.unrestricted)
+                ..loadRequest(Uri.parse({url}));
+            }}
+
+            @override
+            Widget build(BuildContext context) {{
+              return MaterialApp(
+                debugShowCheckedModeBanner: false,
+                title: {name},
+                home: Scaffold(
+                  body: SafeArea(child: WebViewWidget(controller: controller)),
+                ),
+              );
+            }}
+          }}
+          """
+
+          (app / "lib/main.dart").write_text(dart)
+
+          pubspec = app / "pubspec.yaml"
+          content = pubspec.read_text()
+          content = content.replace(
+              "dependencies:\\n",
+              "dependencies:\\n  webview_flutter: ^4.13.0\\n",
+              1
+          )
+          pubspec.write_text(content)
+
+          for gradle in [
+              app / "android/app/build.gradle",
+              app / "android/app/build.gradle.kts"
+          ]:
+              if gradle.exists():
+                  text = gradle.read_text()
+                  if gradle.name.endswith(".kts"):
+                      text = re.sub(
+                          r'applicationId\\s*=\\s*"[^"]+"',
+                          f'applicationId = "{package}"',
+                          text
+                      )
+                  else:
+                      text = re.sub(
+                          r'applicationId\\s+["\\'][^"\\']+["\\']',
+                          f'applicationId "{package}"',
+                          text
+                      )
+                  gradle.write_text(text)
+
+          manifest = app / "android/app/src/main/AndroidManifest.xml"
+          text = manifest.read_text()
+          if "android.permission.INTERNET" not in text:
+              text = text.replace(
+                  "<manifest ",
+                  '<manifest ',
+                  1
+              )
+              text = text.replace(
+                  "xmlns:android=",
+                  'xmlns:android=',
+                  1
+              )
+              pos = text.find(">")
+              text = text[:pos+1] + '\\n    <uses-permission android:name="android.permission.INTERNET"/>' + text[pos+1:]
+              manifest.write_text(text)
+          PY
+
+      - name: Get dependencies
+        working-directory: app
+        run: flutter pub get
+
+      - name: Build release APK
+        working-directory: app
+        run: flutter build apk --release
+
+      - name: Publish APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: web2apk-release
+          path: app/build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
+          retention-days: 7
