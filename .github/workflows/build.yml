@@ -1,0 +1,295 @@
+name: SC Build Pro Android Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_type:
+        description: Flutter source type
+        required: true
+        type: choice
+        options:
+          - repository
+          - zip
+      repo_owner:
+        description: Source repository owner (repository source only)
+        required: false
+        type: string
+      repo_name:
+        description: Source repository name (repository source only)
+        required: false
+        type: string
+      repo_branch:
+        description: Source repository branch (repository source only)
+        required: false
+        type: string
+      zip_path:
+        description: Controller repository ZIP path (ZIP source only)
+        required: false
+        type: string
+      mode:
+        description: Android build mode
+        required: true
+        type: choice
+        default: release
+        options:
+          - debug
+          - release
+          - aab
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sc-build-pro-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  android-build:
+    name: Build Android artifact
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Validate workflow inputs
+        id: validate
+        shell: bash
+        env:
+          SOURCE_TYPE: ${{ inputs.source_type }}
+          REPO_OWNER: ${{ inputs.repo_owner }}
+          REPO_NAME: ${{ inputs.repo_name }}
+          REPO_BRANCH: ${{ inputs.repo_branch }}
+          ZIP_PATH: ${{ inputs.zip_path }}
+          BUILD_MODE: ${{ inputs.mode }}
+        run: |
+          set -euo pipefail
+          case "$SOURCE_TYPE" in
+            repository|zip) ;;
+            *) echo "Invalid source_type" >&2; exit 1 ;;
+          esac
+          case "$BUILD_MODE" in
+            debug|release|aab) ;;
+            *) echo "Invalid build mode" >&2; exit 1 ;;
+          esac
+          if [[ "$SOURCE_TYPE" == "repository" ]]; then
+            [[ "$REPO_OWNER" =~ ^[A-Za-z0-9_.-]{1,120}$ ]] || { echo "Invalid repo_owner" >&2; exit 1; }
+            [[ "$REPO_NAME" =~ ^[A-Za-z0-9_.-]{1,120}$ ]] || { echo "Invalid repo_name" >&2; exit 1; }
+            [[ "$REPO_BRANCH" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$ ]] || { echo "Invalid or missing repo_branch" >&2; exit 1; }
+            [[ "$REPO_BRANCH" != *..* && "$REPO_BRANCH" != *//* && "$REPO_BRANCH" != */ && "$REPO_BRANCH" != *\\* ]] || { echo "Unsafe repo_branch" >&2; exit 1; }
+            IFS='/' read -r -a branch_parts <<< "$REPO_BRANCH"
+            for branch_part in "${branch_parts[@]}"; do
+              [[ -n "$branch_part" && "$branch_part" != .* && "$branch_part" != *. && "${branch_part,,}" != *.lock ]] || { echo "Unsafe repo_branch component" >&2; exit 1; }
+            done
+            [[ -z "$ZIP_PATH" ]] || { echo "zip_path must be empty for repository builds" >&2; exit 1; }
+          else
+            [[ "$ZIP_PATH" =~ ^\.build-inputs/[0-9a-fA-F-]{36}\.zip$ ]] || { echo "zip_path must point to a generated file inside .build-inputs" >&2; exit 1; }
+            [[ -z "$REPO_OWNER" && -z "$REPO_NAME" && -z "$REPO_BRANCH" ]] || { echo "Repository fields must be empty for ZIP builds" >&2; exit 1; }
+          fi
+          echo "source_type=$SOURCE_TYPE" >> "$GITHUB_OUTPUT"
+          echo "mode=$BUILD_MODE" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout controller repository for ZIP input
+        if: steps.validate.outputs.source_type == 'zip'
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ github.ref_name }}
+          path: controller
+          persist-credentials: false
+
+      - name: Checkout Flutter source repository
+        if: steps.validate.outputs.source_type == 'repository'
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repo_owner }}/${{ inputs.repo_name }}
+          ref: ${{ inputs.repo_branch }}
+          path: flutter-source
+          persist-credentials: false
+
+      - name: Validate repository Flutter project root
+        if: steps.validate.outputs.source_type == 'repository'
+        id: repository-project
+        shell: bash
+        run: |
+          set -euo pipefail
+          PROJECT_DIR="$GITHUB_WORKSPACE/flutter-source"
+          [[ -f "$PROJECT_DIR/pubspec.yaml" ]] || { echo "Repository root does not contain pubspec.yaml" >&2; exit 1; }
+          echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+
+      - name: Validate and extract ZIP Flutter project
+        if: steps.validate.outputs.source_type == 'zip'
+        id: zip-project
+        shell: bash
+        env:
+          ZIP_PATH: ${{ inputs.zip_path }}
+        run: |
+          set -euo pipefail
+          python3 - "$GITHUB_WORKSPACE/controller" "$ZIP_PATH" "$GITHUB_OUTPUT" <<'PY'
+          import os
+          import pathlib
+          import posixpath
+          import re
+          import shutil
+          import stat
+          import sys
+          import zipfile
+
+          controller = pathlib.Path(sys.argv[1]).resolve()
+          zip_rel = sys.argv[2]
+          output_file = sys.argv[3]
+          if not re.fullmatch(r"\.build-inputs/[0-9a-fA-F-]{36}\.zip", zip_rel):
+              raise SystemExit("Unsafe zip_path")
+          archive_path = (controller / zip_rel).resolve()
+          if controller not in archive_path.parents or not archive_path.is_file():
+              raise SystemExit("Requested ZIP was not found inside the controller repository")
+          if archive_path.stat().st_size > 80 * 1024 * 1024:
+              raise SystemExit("ZIP exceeds the 80 MB source limit")
+
+          destination = pathlib.Path(os.environ["RUNNER_TEMP"]) / "sc-build-pro-source"
+          destination.mkdir(parents=True, exist_ok=True)
+          if any(destination.iterdir()):
+              raise SystemExit("Extraction directory is not empty")
+
+          seen = {}
+          expanded = 0
+          pubspecs = []
+          validated_entries = []
+          with zipfile.ZipFile(archive_path, "r") as zf:
+              infos = zf.infolist()
+              if not infos or len(infos) > 10000:
+                  raise SystemExit("ZIP is empty or contains too many entries")
+              for info in infos:
+                  raw = info.filename
+                  normalized = raw.replace("\\", "/")
+                  is_dir = normalized.endswith("/")
+                  trimmed = normalized.rstrip("/") if is_dir else normalized
+                  if not trimmed or "\x00" in trimmed or normalized.startswith("/") or re.match(r"^[A-Za-z]:", normalized):
+                      raise SystemExit("ZIP contains an absolute or invalid path")
+                  parts = trimmed.split("/")
+                  if any(part in ("", ".", "..") for part in parts) or posixpath.normpath(trimmed) != trimmed:
+                      raise SystemExit("ZIP contains a path traversal entry")
+                  file_type = stat.S_IFMT((info.external_attr >> 16) & 0xFFFF)
+                  if file_type == stat.S_IFLNK:
+                      raise SystemExit("ZIP symbolic links are not accepted")
+                  if file_type not in (0, stat.S_IFREG, stat.S_IFDIR):
+                      raise SystemExit("ZIP contains an unsupported special file")
+                  if (is_dir and file_type == stat.S_IFREG) or (not is_dir and file_type == stat.S_IFDIR):
+                      raise SystemExit("ZIP entry type does not match its path")
+                  if info.flag_bits & 0x1:
+                      raise SystemExit("Encrypted ZIP entries are not accepted")
+                  key = trimmed.casefold()
+                  if key in seen:
+                      raise SystemExit("ZIP contains duplicate or case-colliding paths")
+                  seen[key] = is_dir
+                  if info.file_size < 0 or info.file_size > 150 * 1024 * 1024:
+                      raise SystemExit("A ZIP entry exceeds the 150 MB expanded limit")
+                  expanded += info.file_size
+                  if expanded > 500 * 1024 * 1024:
+                      raise SystemExit("ZIP expands beyond the 500 MB total limit")
+                  if info.file_size > 1024 * 1024 and (info.compress_size <= 0 or info.file_size / info.compress_size > 250):
+                      raise SystemExit("ZIP contains an excessive compression ratio")
+                  if not is_dir and pathlib.PurePosixPath(trimmed).name == "pubspec.yaml":
+                      pubspecs.append(trimmed)
+                  validated_entries.append((info, trimmed, is_dir))
+
+              for key, is_dir in seen.items():
+                  parts = key.split("/")
+                  for index in range(1, len(parts)):
+                      parent = seen.get("/".join(parts[:index]))
+                      if parent is False:
+                          raise SystemExit("ZIP contains a file/directory path collision")
+                  if not is_dir and any(other.startswith(key + "/") for other in seen):
+                      raise SystemExit("ZIP contains a file/directory path collision")
+
+              if len(pubspecs) != 1:
+                  raise SystemExit(f"ZIP must contain exactly one Flutter project (pubspec.yaml); found {len(pubspecs)}")
+              project_relative = pathlib.PurePosixPath(pubspecs[0]).parent
+
+              for info, relative_name, is_dir in validated_entries:
+                  target = destination.joinpath(*pathlib.PurePosixPath(relative_name).parts).resolve()
+                  if destination not in target.parents and target != destination:
+                      raise SystemExit("ZIP extraction target escaped its workspace")
+                  if is_dir:
+                      target.mkdir(parents=True, exist_ok=True)
+                      continue
+                  target.parent.mkdir(parents=True, exist_ok=True)
+                  with zf.open(info, "r") as source, target.open("xb") as output:
+                      shutil.copyfileobj(source, output, length=1024 * 1024)
+                  os.chmod(target, 0o600)
+
+          project_dir = (destination / pathlib.Path(*project_relative.parts)).resolve()
+          if (project_dir != destination and destination not in project_dir.parents) or not (project_dir / "pubspec.yaml").is_file():
+              raise SystemExit("Extracted Flutter project root is invalid")
+          with open(output_file, "a", encoding="utf-8") as output:
+              output.write(f"project_dir={project_dir}\n")
+          PY
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Flutter stable
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Resolve Flutter project directory
+        id: project
+        shell: bash
+        env:
+          SOURCE_TYPE: ${{ steps.validate.outputs.source_type }}
+          REPOSITORY_PROJECT_DIR: ${{ steps.repository-project.outputs.project_dir }}
+          ZIP_PROJECT_DIR: ${{ steps.zip-project.outputs.project_dir }}
+        run: |
+          set -euo pipefail
+          if [[ "$SOURCE_TYPE" == "repository" ]]; then
+            PROJECT_DIR="$REPOSITORY_PROJECT_DIR"
+          else
+            PROJECT_DIR="$ZIP_PROJECT_DIR"
+          fi
+          [[ -n "$PROJECT_DIR" && -f "$PROJECT_DIR/pubspec.yaml" ]] || { echo "Flutter pubspec.yaml is missing at the selected project root" >&2; exit 1; }
+          echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+
+      - name: Flutter dependency resolution
+        working-directory: ${{ steps.project.outputs.project_dir }}
+        run: flutter pub get
+
+      - name: Build Android output
+        id: build
+        working-directory: ${{ steps.project.outputs.project_dir }}
+        env:
+          BUILD_MODE: ${{ steps.validate.outputs.mode }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$BUILD_MODE" in
+            debug)
+              flutter build apk --debug
+              OUTPUT_PATH="build/app/outputs/flutter-apk/app-debug.apk"
+              ;;
+            release)
+              flutter build apk --release
+              OUTPUT_PATH="build/app/outputs/flutter-apk/app-release.apk"
+              ;;
+            aab)
+              flutter build appbundle --release
+              OUTPUT_PATH="build/app/outputs/bundle/release/app-release.aab"
+              ;;
+            *) echo "Invalid build mode" >&2; exit 1 ;;
+          esac
+          [[ -s "$OUTPUT_PATH" ]] || { echo "Expected Android output was not created: $OUTPUT_PATH" >&2; exit 1; }
+          echo "artifact_path=$OUTPUT_PATH" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Android build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-build
+          path: ${{ steps.build.outputs.artifact_path }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
